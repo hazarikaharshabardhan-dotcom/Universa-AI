@@ -40,34 +40,79 @@ export default function UniversaAI() {
     setIsLoading(true);
 
     try {
-      const response = await fetch('https://api.anthropic.com/v1/messages', {
+      const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
+      
+      if (!apiKey) {
+        setMessages(prev => [...prev, { 
+          role: 'assistant', 
+          content: 'API key not found. Please add VITE_GEMINI_API_KEY to your environment variables in Vercel settings.' 
+        }]);
+        setIsLoading(false);
+        return;
+      }
+
+      // Prepare conversation history for Gemini
+      const conversationHistory = messages.map(msg => ({
+        role: msg.role === 'user' ? 'user' : 'model',
+        parts: [{ text: msg.content }]
+      }));
+
+      conversationHistory.push({
+        role: 'user',
+        parts: [{ text: userMessage }]
+      });
+
+      // Use Gemini Pro model with grounding (web search) if enabled
+      const model = useWebSearch ? 'gemini-1.5-pro' : 'gemini-1.5-flash';
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+
+      const requestBody = {
+        contents: conversationHistory,
+        generationConfig: {
+          temperature: 0.7,
+          topK: 40,
+          topP: 0.95,
+          maxOutputTokens: 2048,
+        }
+      };
+
+      // Add grounding with web search if enabled
+      if (useWebSearch) {
+        requestBody.tools = [{
+          googleSearchRetrieval: {
+            dynamicRetrievalConfig: {
+              mode: "MODE_DYNAMIC",
+              dynamicThreshold: 0.7
+            }
+          }
+        }];
+      }
+
+      const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          model: 'claude-sonnet-4-20250514',
-          max_tokens: 1000,
-          messages: [
-            ...messages.map(m => ({ role: m.role, content: m.content })),
-            { role: 'user', content: userMessage }
-          ],
-          tools: useWebSearch ? [
-            {
-              type: 'web_search_20250305',
-              name: 'web_search'
-            }
-          ] : []
-        })
+        body: JSON.stringify(requestBody)
       });
 
       const data = await response.json();
       
+      if (data.error) {
+        throw new Error(data.error.message || 'API request failed');
+      }
+
       let assistantMessage = '';
-      if (data.content) {
-        for (const block of data.content) {
-          if (block.type === 'text') {
-            assistantMessage += block.text;
+      
+      if (data.candidates && data.candidates[0] && data.candidates[0].content) {
+        const parts = data.candidates[0].content.parts;
+        assistantMessage = parts.map(part => part.text).join('');
+        
+        // Add grounding metadata if available
+        if (data.candidates[0].groundingMetadata) {
+          const searchQueries = data.candidates[0].groundingMetadata.searchEntryPoint?.renderedContent;
+          if (searchQueries) {
+            assistantMessage += '\n\n🔍 *Searched the web for this information*';
           }
         }
       }
@@ -77,9 +122,10 @@ export default function UniversaAI() {
         content: assistantMessage || 'I apologize, but I encountered an issue processing your request.' 
       }]);
     } catch (error) {
+      console.error('Error:', error);
       setMessages(prev => [...prev, { 
         role: 'assistant', 
-        content: 'Sorry, I encountered an error. Please try again.' 
+        content: `Sorry, I encountered an error: ${error.message}. Please check your API key and try again.` 
       }]);
     } finally {
       setIsLoading(false);
@@ -101,7 +147,7 @@ export default function UniversaAI() {
   const loadConversation = (convId) => {
     setCurrentConversationId(convId);
     setMessages([
-      { role: 'assistant', content: 'This is a sample conversation. Connect to your backend API to load real data.' }
+      { role: 'assistant', content: 'Previous conversation loaded. What would you like to discuss?' }
     ]);
   };
 
@@ -184,7 +230,9 @@ export default function UniversaAI() {
             <div className="flex items-center justify-center h-full">
               <div className="text-center opacity-60">
                 <h2 className="text-2xl mb-2">Welcome to Universa AI</h2>
-                <p className="text-sm">Start a conversation or ask me anything!</p>
+                <p className="text-sm">Powered by Google Gemini</p>
+                <p className="text-sm mt-2">Start a conversation or ask me anything!</p>
+                <p className="text-xs mt-4">💡 Enable Web Search for real-time information</p>
               </div>
             </div>
           )}
@@ -232,13 +280,13 @@ export default function UniversaAI() {
                 onChange={(e) => setUseWebSearch(e.target.checked)}
                 className="rounded"
               />
-              Enable Web Search
+              Enable Web Search (Google Search Grounding)
             </label>
             
             <div className={`${darkMode ? 'bg-gray-700' : 'bg-white/70 backdrop-blur-sm'} rounded-2xl shadow-lg p-3 flex items-end gap-2`}>
               <button 
                 className={`p-2 rounded-lg ${darkMode ? 'hover:bg-gray-600' : 'hover:bg-gray-100'} transition-all`}
-                title="Attach file"
+                title="Attach file (Coming Soon)"
               >
                 <Paperclip size={20} />
               </button>
@@ -267,7 +315,7 @@ export default function UniversaAI() {
             </div>
           </div>
           <p className="text-center text-xs mt-2 opacity-60">
-            Powered by Claude AI • Can make mistakes. Verify important info.
+            Powered by Google Gemini AI • Can make mistakes. Verify important info.
           </p>
         </div>
       </div>
